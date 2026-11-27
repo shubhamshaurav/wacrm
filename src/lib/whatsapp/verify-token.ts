@@ -1,6 +1,24 @@
 import { encrypt } from './encryption';
 
 /**
+ * Preserve an encrypted secret/token column on config save when the UI
+ * leaves the field blank or masked.
+ *
+ * The settings form never shows stored secrets (they are encrypted at
+ * rest and GET does not return them), so an empty incoming value means
+ * "keep what is stored", not "clear it". Clearing on its own is handled
+ * by "Reset Configuration" wiping the row.
+ */
+export function resolveEncryptedFieldForSave(
+  incoming: string | null | undefined,
+  existingEncrypted: string | null
+): string | null {
+  const trimmed = typeof incoming === 'string' ? incoming.trim() : '';
+  if (trimmed) return encrypt(trimmed);
+  return existingEncrypted ?? null;
+}
+
+/**
  * Decide what `whatsapp_config.verify_token` should hold after a config save.
  *
  * The settings form never shows the stored token (it is encrypted at rest
@@ -19,7 +37,5 @@ export function resolveVerifyTokenForSave(
   incoming: string | null | undefined,
   existingEncrypted: string | null
 ): string | null {
-  const trimmed = typeof incoming === 'string' ? incoming.trim() : '';
-  if (trimmed) return encrypt(trimmed);
-  return existingEncrypted ?? null;
+  return resolveEncryptedFieldForSave(incoming, existingEncrypted);
 }

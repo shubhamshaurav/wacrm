@@ -237,19 +237,31 @@ export async function POST(request: Request) {
   }
   const signature = request.headers.get('x-hub-signature-256')
 
-  if (!verifyMetaWebhookSignature(rawBody, signature)) {
-    // 401 (not 200) — we want Meta's delivery dashboard to show failures
-    // loudly if a misconfiguration causes signatures to stop matching,
-    // rather than silently eating events.
-    console.warn('[webhook] rejected request with invalid signature')
-    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
-  }
+  // Fast path: check against deployment-wide META_APP_SECRET env var(s) first.
+  // If that fails (e.g. a tenant configured their own Meta App Secret in
+  // whatsapp_config), fall back to per-account secrets looked up by the
+  // payload's phone_number_id / waba_id.
+  let signatureValid = verifyMetaWebhookSignature(rawBody, signature)
 
   let body: { entry?: WhatsAppWebhookEntry[] }
   try {
     body = JSON.parse(rawBody)
   } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+    return signatureValid
+      ? NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
+      : NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
+  }
+
+  if (!signatureValid && signature?.startsWith('sha256=')) {
+    signatureValid = await verifyPerAccountWebhookSignature(rawBody, signature, body)
+  }
+
+  if (!signatureValid) {
+    // 401 (not 200) — we want Meta's delivery dashboard to show failures
+    // loudly if a misconfiguration causes signatures to stop matching,
+    // rather than silently eating events.
+    console.warn('[webhook] rejected request with invalid signature')
+    return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }
 
   // Process AFTER the response so we ack Meta within their ~20s timeout
@@ -275,6 +287,85 @@ export async function POST(request: Request) {
   })
 
   return NextResponse.json({ status: 'received' }, { status: 200 })
+}
+
+/**
+ * Verify an inbound webhook signature against per-account `meta_app_secret`
+ * rows in `whatsapp_config`. Every target referenced in `body.entry` must
+ * resolve to a config row whose decrypted secret validates the signature, so
+ * a multi-entry payload cannot smuggle an unsigned tenant alongside a signed one.
+ */
+async function verifyPerAccountWebhookSignature(
+  rawBody: string,
+  signature: string,
+  body: { entry?: WhatsAppWebhookEntry[] }
+): Promise<boolean> {
+  if (!body.entry || body.entry.length === 0) return false
+
+  const phoneNumberIds = new Set<string>()
+  const wabaIds = new Set<string>()
+  for (const entry of body.entry) {
+    for (const change of entry.changes ?? []) {
+      if (isTemplateWebhookField(change.field)) {
+        if (entry.id) wabaIds.add(entry.id)
+      } else if (change.value?.metadata?.phone_number_id) {
+        phoneNumberIds.add(change.value.metadata.phone_number_id)
+      }
+    }
+  }
+
+  if (phoneNumberIds.size === 0 && wabaIds.size === 0) return false
+
+  const rows: Array<{ meta_app_secret?: string | null }> = []
+
+  if (phoneNumberIds.size > 0) {
+    const { data, error } = await supabaseAdmin()
+      .from('whatsapp_config')
+      .select('meta_app_secret')
+      .in('phone_number_id', [...phoneNumberIds])
+    if (error) {
+      console.error(
+        '[webhook] failed to load per-account meta_app_secret by phone_number_id:',
+        error.message
+      )
+      return false
+    }
+    if (!data || data.length === 0) return false
+    rows.push(...data)
+  }
+
+  if (wabaIds.size > 0) {
+    const { data, error } = await supabaseAdmin()
+      .from('whatsapp_config')
+      .select('meta_app_secret')
+      .in('waba_id', [...wabaIds])
+    if (error) {
+      console.error(
+        '[webhook] failed to load per-account meta_app_secret by waba_id:',
+        error.message
+      )
+      return false
+    }
+    if (!data || data.length === 0) return false
+    rows.push(...data)
+  }
+
+  if (rows.length === 0) return false
+
+  for (const row of rows) {
+    if (!row.meta_app_secret) return false
+    let decrypted: string
+    try {
+      decrypted = decrypt(row.meta_app_secret).trim()
+    } catch {
+      return false
+    }
+    if (!decrypted || !verifyMetaWebhookSignature(rawBody, signature, [decrypted])) {
+      return false
+    }
+  }
+
+  return true
 }
 
 async function resolveAccountForPhoneNumber(

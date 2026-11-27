@@ -43,6 +43,9 @@ const h = vi.hoisted(() => ({
     broadcastRecipient: null as { id: string; status: string } | null,
     /** Patches applied to that broadcast_recipients row. */
     recipientUpdates: [] as Record<string, unknown>[],
+    /** Per-account meta_app_secret rows returned for .in() lookups. */
+    perAccountSecrets: [{ meta_app_secret: null }] as Array<{ meta_app_secret: string | null }>,
+    verifySignature: vi.fn<(rawBody: string, sig: string | null, candidates?: string[]) => boolean>(() => true),
   },
 }))
 
@@ -73,6 +76,13 @@ vi.mock('@supabase/supabase-js', () => ({
                       mirror_inbound_media: h.state.mirrorInboundMedia,
                     },
                   ],
+                  error: null,
+                })
+              },
+              in: (column: string, values: unknown[]) => {
+                h.state.whatsappConfigLookups.push({ columns, value: { in: column, values } })
+                return Promise.resolve({
+                  data: h.state.perAccountSecrets,
                   error: null,
                 })
               },
@@ -235,7 +245,7 @@ vi.mock('@supabase/supabase-js', () => ({
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
-  decrypt: () => 'plain-token',
+  decrypt: (val: string) => (val.startsWith('enc:') ? val.slice(4) : 'plain-token'),
   encrypt: (v: string) => v,
   isLegacyFormat: () => false,
 }))
@@ -253,7 +263,11 @@ vi.mock('@/lib/contacts/dedupe', () => ({
 }))
 
 vi.mock('@/lib/whatsapp/webhook-signature', () => ({
-  verifyMetaWebhookSignature: () => true,
+  verifyMetaWebhookSignature: (
+    rawBody: string,
+    signature: string | null,
+    candidates?: string[],
+  ) => h.state.verifySignature(rawBody, signature, candidates),
 }))
 vi.mock('@/lib/whatsapp/template-webhook', () => ({
   isTemplateWebhookField: (field: string) =>
@@ -381,6 +395,8 @@ beforeEach(() => {
   h.state.whatsappConfigLookups = []
   h.state.broadcastRecipient = null
   h.state.recipientUpdates = []
+  h.state.perAccountSecrets = [{ meta_app_secret: null }]
+  h.state.verifySignature.mockImplementation(() => true)
   mockFindExistingContact.mockResolvedValue({
     id: 'contact-1',
     name: 'Ada',
@@ -1171,5 +1187,66 @@ describe('inbound webhook: first_inbound_message fires once', () => {
     h.state.messageUpsertResult = []
     await runWebhook()
     expect(h.state.firstInboundClaims).toBe(0)
+  })
+})
+
+describe('inbound webhook: per-account meta_app_secret fallback', () => {
+  it('verifies against the account secret when env verification fails', async () => {
+    h.state.perAccountSecrets = [{ meta_app_secret: 'enc:tenant-secret' }]
+    h.state.verifySignature.mockImplementation((_body, _sig, candidates) =>
+      Array.isArray(candidates) ? candidates.includes('tenant-secret') : false,
+    )
+
+    const res = (await runWebhook()) as unknown as { init?: { status?: number } }
+
+    expect(res.init?.status).toBe(200)
+    expect(h.state.upsertCalls).toHaveLength(1)
+  })
+
+  it('rejects with 401 when neither env nor per-account secret matches', async () => {
+    h.state.perAccountSecrets = [{ meta_app_secret: 'enc:other-secret' }]
+    h.state.verifySignature.mockImplementation((_body, _sig, candidates) =>
+      Array.isArray(candidates) ? candidates.includes('wrong-secret') : false,
+    )
+
+    const res = (await POST(inboundRequest())) as unknown as { init?: { status?: number } }
+
+    expect(res.init?.status).toBe(401)
+    expect(h.state.afterCallbacks).toHaveLength(0)
+  })
+
+  it('rejects with 401 when env fails and the account has no meta_app_secret saved', async () => {
+    h.state.perAccountSecrets = [{ meta_app_secret: null }]
+    h.state.verifySignature.mockImplementation(() => false)
+
+    const res = (await POST(inboundRequest())) as unknown as { init?: { status?: number } }
+
+    expect(res.init?.status).toBe(401)
+    expect(h.state.afterCallbacks).toHaveLength(0)
+  })
+
+  it('looks up per-account secret by waba_id for template-lifecycle webhooks', async () => {
+    h.state.perAccountSecrets = [{ meta_app_secret: 'enc:template-secret' }]
+    h.state.verifySignature.mockImplementation((_body, _sig, candidates) =>
+      Array.isArray(candidates) ? candidates.includes('template-secret') : false,
+    )
+
+    const req = signedPost(
+      JSON.stringify({
+        entry: [
+          {
+            id: 'waba-99',
+            changes: [{ field: 'message_template_status_update', value: { event: 'APPROVED' } }],
+          },
+        ],
+      }),
+    )
+    const res = (await POST(req)) as unknown as { init?: { status?: number } }
+
+    expect(res.init?.status).toBe(200)
+    expect(h.state.whatsappConfigLookups).toContainEqual({
+      columns: 'meta_app_secret',
+      value: { in: 'waba_id', values: ['waba-99'] },
+    })
   })
 })

@@ -131,6 +131,25 @@ describe("verifyMetaWebhookSignature", () => {
       expect(verifyMetaWebhookSignature(body, signedHeader(body, ""))).toBe(false);
     });
   });
+
+  describe("explicit candidateSecrets (per-account meta_app_secret)", () => {
+    it("verifies against explicit per-account secrets instead of env", () => {
+      const body = '{"entry":[]}';
+      const accountSecret = "tenant-own-secret";
+      expect(
+        verifyMetaWebhookSignature(body, signedHeader(body, accountSecret), [accountSecret]),
+      ).toBe(true);
+      expect(
+        verifyMetaWebhookSignature(body, signedHeader(body, SECRET), [accountSecret]),
+      ).toBe(false);
+    });
+
+    it("fails closed when candidateSecrets is empty or whitespace-only", () => {
+      const body = "{}";
+      expect(verifyMetaWebhookSignature(body, signedHeader(body, SECRET), [])).toBe(false);
+      expect(verifyMetaWebhookSignature(body, signedHeader(body, ""), ["  "])).toBe(false);
+    });
+  });
 });
 
 describe("verifyTokenMatches", () => {

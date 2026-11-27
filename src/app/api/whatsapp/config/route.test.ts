@@ -15,6 +15,7 @@ const STORED_CONFIG = {
   status: 'connected',
   registered_at: null,
   verify_token: null,
+  meta_app_secret: null as string | null,
 }
 
 let storedConfig: typeof STORED_CONFIG | null = null
@@ -91,8 +92,8 @@ vi.mock('@supabase/supabase-js', () => ({
 }))
 
 vi.mock('@/lib/whatsapp/encryption', () => ({
-  decrypt: vi.fn(() => 'plaintext-token'),
-  encrypt: vi.fn(() => 'enc-token'),
+  decrypt: vi.fn((v: string) => (v.startsWith('enc:') ? v.slice(4) : 'plaintext-token')),
+  encrypt: vi.fn((v: string) => `enc:${v}`),
 }))
 
 const meta = vi.hoisted(() => ({
@@ -182,6 +183,29 @@ describe('POST /api/whatsapp/config', () => {
     expect(meta.subscribeWabaToApp).toHaveBeenCalledTimes(1)
     expect(configInserts).toHaveLength(1)
     expect(configInserts[0]).toMatchObject({ account_id: 'acct-1', user_id: 'user-1' })
+  })
+
+  it('encrypts meta_app_secret on insert and preserves it when omitted on update', async () => {
+    const res1 = await POST(
+      new Request('http://localhost/api/whatsapp/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          phone_number_id: '111222333',
+          waba_id: '444555666',
+          access_token: 'caller-supplied-token',
+          meta_app_secret: 'my-app-secret',
+          pin: '123456',
+        }),
+      }),
+    )
+    expect(res1.status).toBe(200)
+    expect(configInserts[0]).toMatchObject({ meta_app_secret: 'enc:my-app-secret' })
+
+    storedConfig = { ...STORED_CONFIG, meta_app_secret: 'enc:my-app-secret' }
+    const res2 = await saveConfig()
+    expect(res2.status).toBe(200)
+    expect(configUpdates[0]).toMatchObject({ meta_app_secret: 'enc:my-app-secret' })
   })
 })
 

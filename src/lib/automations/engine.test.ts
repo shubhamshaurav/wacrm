@@ -1223,4 +1223,106 @@ describe("wait_for_reply", () => {
       }
     });
   });
+
+  describe("send_webhook — payload & interpolation", () => {
+    it("posts full inbound metadata JSON when body_template is empty", async () => {
+      const fetchSpy = vi.fn(async () => ({ ok: true, status: 200 }));
+      vi.stubGlobal("fetch", fetchSpy);
+      try {
+        h.state.owned = { id: "c1" };
+        h.state.automations = [automationWithUpdateStep()];
+        h.state.steps = [
+          {
+            id: "s1",
+            automation_id: "a1",
+            step_type: "send_webhook",
+            position: 0,
+            parent_step_id: null,
+            step_config: {
+              url: "https://93.184.216.34/webhook/chat",
+              headers: {},
+              body_template: "",
+            },
+          },
+        ];
+
+        await runAutomationsForTrigger({
+          accountId: ACCOUNT,
+          triggerType: "new_message_received",
+          contactId: "c1",
+          context: {
+            phone_number: "919041352837",
+            message_id: "wamid.123",
+            message_timestamp: "2026-12-12T05:55:59.000Z",
+            message_type: "text",
+            message_text: "Hi",
+            audio_url: "",
+            phone_number_id: "pn-1",
+            display_phone_number: "+1 555-927-8739",
+            conversation_id: "conv-1",
+          },
+        });
+
+        expect(fetchSpy).toHaveBeenCalledTimes(1);
+        const [, init] = fetchSpy.mock.calls[0] as unknown as [string, { body: string }];
+        expect(JSON.parse(init.body)).toMatchObject({
+          phone_number: "919041352837",
+          message_id: "wamid.123",
+          message_timestamp: "2026-12-12T05:55:59.000Z",
+          message_type: "text",
+          message_text: "Hi",
+          audio_url: "",
+          phone_number_id: "pn-1",
+          display_phone_number: "+1 555-927-8739",
+          conversation_id: "conv-1",
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it("interpolates message, contact, and whatsapp placeholders in body_template", async () => {
+      const fetchSpy = vi.fn(async () => ({ ok: true, status: 200 }));
+      vi.stubGlobal("fetch", fetchSpy);
+      try {
+        h.state.owned = { id: "c1" };
+        h.state.automations = [automationWithUpdateStep()];
+        h.state.steps = [
+          {
+            id: "s1",
+            automation_id: "a1",
+            step_type: "send_webhook",
+            position: 0,
+            parent_step_id: null,
+            step_config: {
+              url: "https://93.184.216.34/webhook/chat",
+              headers: {},
+              body_template:
+                '{"phone":"{{ contact.phone }}","id":"{{ message.id }}","pn":"{{ whatsapp.phone_number_id }}"}',
+            },
+          },
+        ];
+
+        await runAutomationsForTrigger({
+          accountId: ACCOUNT,
+          triggerType: "new_message_received",
+          contactId: "c1",
+          context: {
+            phone_number: "919041352837",
+            message_id: "wamid.123",
+            phone_number_id: "pn-1",
+          },
+        });
+
+        const [, init] = fetchSpy.mock.calls[0] as unknown as [string, { body: string }];
+        expect(JSON.parse(init.body)).toEqual({
+          phone: "919041352837",
+          id: "wamid.123",
+          pn: "pn-1",
+        });
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+  });
 });

@@ -494,7 +494,12 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
           // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
           // read before migration 039 lands would have it undefined,
           // and losing attachments is the failure mode worth avoiding.
-          config.mirror_inbound_media !== false
+          config.mirror_inbound_media !== false,
+          {
+            phoneNumberId,
+            displayPhoneNumber: value.metadata.display_phone_number,
+            wabaId: entry.id,
+          }
         )
       }
     }
@@ -681,7 +686,12 @@ async function processMessage(
   accessToken: string,
   // Per-account opt-out for the inbound-media mirror (migration 039).
   // See parseMessageContent for what it turns off.
-  mirrorMedia: boolean
+  mirrorMedia: boolean,
+  webhookMeta?: {
+    phoneNumberId?: string
+    displayPhoneNumber?: string
+    wabaId?: string
+  }
 ) {
   // Phone number OR business-scoped user ID — Meta sends only the
   // latter for a sender who has adopted a WhatsApp username (#519).
@@ -918,6 +928,24 @@ async function processMessage(
   // Fire-and-forget: a slow or failing automation must not block the
   // webhook's 200 OK response to Meta.
   const inboundText = contentText ?? message.text?.body ?? ''
+  const inboundAutomationContext = {
+    message_text: inboundText,
+    conversation_id: conversation.id,
+    contact_id: contactRecord.id,
+    contact_name: contactRecord.name ?? '',
+    phone_number: contactRecord.phone || identity.phone || '',
+    message_id: message.id,
+    message_timestamp: receivedAt,
+    message_type: message.type,
+    media_url: mediaUrl ?? '',
+    media_type: mediaType ?? '',
+    audio_url: message.type === 'audio' ? (mediaUrl ?? '') : '',
+    phone_number_id: webhookMeta?.phoneNumberId ?? '',
+    display_phone_number: webhookMeta?.displayPhoneNumber ?? '',
+    waba_id: webhookMeta?.wabaId ?? '',
+    request_received_at: new Date().toISOString(),
+    interactive_reply_id: interactiveReplyId ?? undefined,
+  }
 
   // An automation parked at a "wait for reply" Send Buttons / Send List
   // step takes this message as its reply — a tap or typed text — and
@@ -932,11 +960,7 @@ async function processMessage(
     : await resumeAwaitingReply({
         accountId,
         contactId: contactRecord.id,
-        context: {
-          message_text: inboundText,
-          conversation_id: conversation.id,
-          interactive_reply_id: interactiveReplyId ?? undefined,
-        },
+        context: inboundAutomationContext,
       })
   const contentConsumed = flowConsumed || automationConsumed
 
@@ -980,13 +1004,7 @@ async function processMessage(
       accountId,
       triggerType,
       contactId: contactRecord.id,
-      context: {
-        message_text: inboundText,
-        conversation_id: conversation.id,
-        // Only set on interactive taps; drives the interactive_reply
-        // trigger's exact-id match.
-        interactive_reply_id: interactiveReplyId ?? undefined,
-      },
+      context: inboundAutomationContext,
     }).catch((err) => console.error('[automations] dispatch failed:', err))
   }
 

@@ -1250,3 +1250,86 @@ describe('inbound webhook: per-account meta_app_secret fallback', () => {
     })
   })
 })
+
+describe('inbound webhook: full automation payload metadata', () => {
+  it('passes message, contact, and WhatsApp number metadata for text messages', async () => {
+    const body = {
+      entry: [
+        {
+          id: 'waba-1',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: {
+                  phone_number_id: 'pn-1',
+                  display_phone_number: '15559278739',
+                },
+                contacts: LEGACY_CONTACTS,
+                messages: [TEXT_MESSAGE],
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    const res = (await POST(signedPost(JSON.stringify(body)))) as unknown as {
+      init?: { status?: number }
+    }
+    for (const cb of h.state.afterCallbacks) await cb()
+
+    expect(res.init?.status).toBe(200)
+    expect(h.runAutomationsForTrigger).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerType: 'new_message_received',
+        context: expect.objectContaining({
+          phone_number: '15551230000',
+          message_id: 'wamid.TEST1',
+          message_timestamp: new Date(1700000000 * 1000).toISOString(),
+          message_type: 'text',
+          message_text: 'hello',
+          audio_url: '',
+          phone_number_id: 'pn-1',
+          display_phone_number: '15559278739',
+          waba_id: 'waba-1',
+          conversation_id: 'conv-1',
+          contact_id: 'contact-1',
+          contact_name: 'Ada',
+        }),
+      }),
+    )
+  })
+
+  it('populates audio_url for inbound audio messages', async () => {
+    mockGetMediaUrl.mockResolvedValue({
+      url: 'https://lookaside.fbsbx.com/whatsapp/audio',
+      mimeType: 'audio/ogg',
+      fileSize: 1024,
+    })
+    mockDownloadMedia.mockResolvedValue({
+      buffer: Buffer.alloc(1024),
+      contentType: 'audio/ogg',
+    })
+
+    await runWebhook({
+      id: 'wamid.AUD1',
+      from: '15551230000',
+      timestamp: '1700000000',
+      type: 'audio',
+      audio: { id: 'audio-media-1', mime_type: 'audio/ogg' },
+    })
+
+    expect(h.runAutomationsForTrigger).toHaveBeenCalledWith(
+      expect.objectContaining({
+        triggerType: 'new_message_received',
+        context: expect.objectContaining({
+          message_id: 'wamid.AUD1',
+          message_type: 'audio',
+          audio_url:
+            'https://cdn.test/chat-media/account-acc-1/inbound/audio-media-1-audio-1700000000.ogg',
+        }),
+      }),
+    )
+  })
+})

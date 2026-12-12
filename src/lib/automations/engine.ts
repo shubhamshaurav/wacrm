@@ -39,6 +39,32 @@ export interface AutomationContext {
   message_text?: string
   /** Conversation the event belongs to, if any. */
   conversation_id?: string
+  /** Contact id for webhook / template consumers. */
+  contact_id?: string
+  /** Contact display name, if known. */
+  contact_name?: string
+  /** Customer phone number, if available. */
+  phone_number?: string
+  /** Meta message id (wamid) of the inbound message. */
+  message_id?: string
+  /** ISO-8601 timestamp of the inbound message. */
+  message_timestamp?: string
+  /** WhatsApp message type (text, audio, image, video, document, etc.). */
+  message_type?: string
+  /** Mirrored or proxy media URL when the message carries an attachment. */
+  media_url?: string
+  /** MIME type of the inbound attachment, if any. */
+  media_type?: string
+  /** Audio attachment URL when message_type === 'audio'. */
+  audio_url?: string
+  /** Meta receiving Phone Number ID (metadata.phone_number_id). */
+  phone_number_id?: string
+  /** Meta receiving display phone number (metadata.display_phone_number). */
+  display_phone_number?: string
+  /** Meta WhatsApp Business Account ID (entry.id). */
+  waba_id?: string
+  /** ISO-8601 timestamp when the webhook request was processed. */
+  request_received_at?: string
   /** Arbitrary variables accumulated during execution. */
   vars?: Record<string, unknown>
   /** The tag id that was added, for tag_added trigger. */
@@ -219,7 +245,7 @@ export interface AwaitingReplyInput {
   contactId: string
   /** The inbound that may be the reply. Overwrites the parked run's
    *  message fields so the steps after the wait see the reply. */
-  context: Pick<AutomationContext, 'message_text' | 'conversation_id' | 'interactive_reply_id'>
+  context: Omit<AutomationContext, 'vars' | 'tag_id' | 'agent_id'>
 }
 
 /**
@@ -295,6 +321,7 @@ export async function resumeAwaitingReply(input: AwaitingReplyInput): Promise<bo
       contactId: pending.contact_id,
       context: {
         ...(pending.context ?? {}),
+        ...input.context,
         // Always overwrite all three, so a typed reply can't inherit a
         // stale tap id from the message that started the run.
         message_text: input.context.message_text ?? '',
@@ -1172,7 +1199,24 @@ function waitMs(cfg: WaitStepConfig): number {
 function interpolate(s: string, args: ExecuteArgs): string {
   return s.replace(/\{\{\s*([\w.]+)\s*\}\}/g, (_, key) => {
     const [ns, prop] = String(key).split('.')
-    if (ns === 'message' && prop === 'text') return String(args.context.message_text ?? '')
+    if (ns === 'message') {
+      if (prop === 'text') return String(args.context.message_text ?? '')
+      if (prop === 'id') return String(args.context.message_id ?? '')
+      if (prop === 'type') return String(args.context.message_type ?? '')
+      if (prop === 'timestamp') return String(args.context.message_timestamp ?? '')
+      if (prop === 'media_url') return String(args.context.media_url ?? '')
+      if (prop === 'audio_url') return String(args.context.audio_url ?? '')
+    }
+    if (ns === 'contact') {
+      if (prop === 'id') return String(args.contactId ?? args.context.contact_id ?? '')
+      if (prop === 'phone') return String(args.context.phone_number ?? '')
+      if (prop === 'name') return String(args.context.contact_name ?? '')
+    }
+    if (ns === 'whatsapp') {
+      if (prop === 'phone_number_id') return String(args.context.phone_number_id ?? '')
+      if (prop === 'display_phone_number') return String(args.context.display_phone_number ?? '')
+      if (prop === 'waba_id') return String(args.context.waba_id ?? '')
+    }
     if (ns === 'vars' && prop) return String(args.context.vars?.[prop] ?? '')
     return ''
   })
